@@ -1,0 +1,30 @@
+@import "tailwindcss";
+@source "../../../../packages/ui/src";
+
+@theme {
+  --color-ink: #101010;
+  --color-power: #D90429;
+  --color-power-dark: #B00320;
+  --color-surface: #FFFFFF;
+  --color-muted-bg: #F5F5F5;
+  --color-gold: #FFB703;
+  --font-heading: "Barlow Condensed", Impact, "Arial Narrow", sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #101010;
+    background-color: #F5F5F5;
+  }
+
+  h1, h2, h3, h4, .font-heading {
+    font-family: var(--font-heading);
+    letter-spacing: 0.02em;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

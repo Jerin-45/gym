@@ -1,0 +1,23 @@
+{
+  "name": "olympia-fitness-solution-monorepo",
+  "private": true,
+  "version": "2.0.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "seed": "node scripts/seed.mjs",
+    "dev:storefront": "npm --workspace=@ofs/storefront run dev",
+    "dev:admin": "npm --workspace=@ofs/admin run dev",
+    "build": "npm run build:storefront && npm run build:admin",
+    "build:storefront": "npm --workspace=@ofs/storefront run build",
+    "build:admin": "npm --workspace=@ofs/admin run build",
+    "typecheck": "npm run typecheck:packages && npm --workspace=@ofs/storefront run typecheck && npm --workspace=@ofs/admin run typecheck",
+    "typecheck:packages": "npm --workspace=@ofs/types run typecheck && npm --workspace=@ofs/utils run typecheck && npm --workspace=@ofs/firebase run typecheck && npm --workspace=@ofs/demo-db run typecheck && npm --workspace=@ofs/ui run typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
