@@ -21,13 +21,17 @@ function isConfiguredValue(val?: string): boolean {
   );
 }
 
+function normalizePrivateKey(raw?: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/^"|"$/g, '')
+    .replace(/\\n/g, '\n');
+}
+
 export function isFirebaseAdminConfigured(): boolean {
   const projectId = process.env.FIREBASE_ADMIN_PROJECT_ID;
   const clientEmail = process.env.FIREBASE_ADMIN_CLIENT_EMAIL;
-  const privateKey = (process.env.FIREBASE_ADMIN_PRIVATE_KEY || '').replace(
-    /\\n/g,
-    '\n'
-  );
+  const privateKey = normalizePrivateKey(process.env.FIREBASE_ADMIN_PRIVATE_KEY);
   return Boolean(
     isConfiguredValue(projectId) &&
       isConfiguredValue(clientEmail) &&
@@ -41,15 +45,12 @@ function getAdminApp(): App | null {
   try {
     if (getApps().length > 0) return getApp();
 
-    const privateKey = (process.env.FIREBASE_ADMIN_PRIVATE_KEY || '').replace(
-      /\\n/g,
-      '\n'
-    );
+    const privateKey = normalizePrivateKey(process.env.FIREBASE_ADMIN_PRIVATE_KEY);
 
     return initializeApp({
       credential: cert({
-        projectId: process.env.FIREBASE_ADMIN_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_ADMIN_CLIENT_EMAIL,
+        projectId: process.env.FIREBASE_ADMIN_PROJECT_ID?.trim(),
+        clientEmail: process.env.FIREBASE_ADMIN_CLIENT_EMAIL?.trim(),
         privateKey,
       }),
     });

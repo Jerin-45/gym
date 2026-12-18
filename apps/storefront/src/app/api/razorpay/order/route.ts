@@ -31,10 +31,20 @@ export async function POST(req: Request) {
     const amountInPaise = Math.max(100, Math.round(payableAmount * 100));
     const receipt = body.receipt || `ofs_rcpt_${Date.now()}`;
 
-    const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET;
+    const keyId = (process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || '').trim();
+    const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
 
-    if (keyId && keySecret) {
+    if (keyId.startsWith('rzp_live_')) {
+      return NextResponse.json(
+        {
+          error:
+            'Razorpay Live keys are disabled. Configure Razorpay Test Mode (rzp_test_*) or leave unset for local demo gateway.',
+        },
+        { status: 400 }
+      );
+    }
+
+    if (keyId.startsWith('rzp_test_') && keySecret) {
       const auth = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
       const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
         method: 'POST',
@@ -51,12 +61,12 @@ export async function POST(req: Request) {
       if (!rzpRes.ok) {
         const text = await rzpRes.text();
         return NextResponse.json(
-          { error: `Razorpay order creation failed: ${text}` },
+          { error: `Razorpay Test order creation failed: ${text}` },
           { status: 502 }
         );
       }
       const order = await rzpRes.json();
-      return NextResponse.json({ mode: 'live', keyId, order });
+      return NextResponse.json({ mode: 'live', testMode: true, keyId, order });
     }
 
     // Demo fallback when Razorpay keys are not configured

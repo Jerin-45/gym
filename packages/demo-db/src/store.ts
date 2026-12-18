@@ -44,18 +44,24 @@ function findMonorepoRoot(startDir: string): string {
   return path.resolve(startDir);
 }
 
+function assertLocalFilesystemAllowed(): void {
+  if (process.env.VERCEL) {
+    throw new Error(
+      'Local filesystem storage is disabled on Vercel. Configure shared Firebase Admin SDK credentials (FIREBASE_ADMIN_PROJECT_ID, FIREBASE_ADMIN_CLIENT_EMAIL, FIREBASE_ADMIN_PRIVATE_KEY) for both apps.'
+    );
+  }
+}
+
 export function resolveDemoDbPath(): string {
   if (process.env.OFS_DEMO_DB_PATH && process.env.OFS_DEMO_DB_PATH.trim()) {
     return path.resolve(process.env.OFS_DEMO_DB_PATH.trim());
-  }
-  if (process.env.VERCEL) {
-    return '/tmp/.ofs-data/db.json';
   }
   const root = findMonorepoRoot(process.cwd());
   return path.join(root, '.ofs-data', 'db.json');
 }
 
 function readLocalDb(): DemoDatabase {
+  assertLocalFilesystemAllowed();
   const dbPath = resolveDemoDbPath();
   const dir = path.dirname(dbPath);
   if (!fs.existsSync(dir)) {
@@ -89,6 +95,7 @@ function readLocalDb(): DemoDatabase {
 }
 
 function writeLocalDb(db: DemoDatabase): void {
+  assertLocalFilesystemAllowed();
   const dbPath = resolveDemoDbPath();
   const dir = path.dirname(dbPath);
   if (!fs.existsSync(dir)) {
@@ -415,11 +422,11 @@ export async function createIdempotentOrder(
 
     const firestore = getAdminFirestore();
     if (firestore) {
+      const batch = firestore.batch();
+      const productDocUpdates: { prod: Product; newStock: number }[] = [];
       for (const item of order.items) {
-        const prodSnap = await firestore
-          .collection('products')
-          .doc(item.productId)
-          .get();
+        const prodRef = firestore.collection('products').doc(item.productId);
+        const prodSnap = await prodRef.get();
         if (!prodSnap.exists) {
           throw new InsufficientStockError(
             `Product "${item.name}" is no longer available.`
@@ -433,15 +440,37 @@ export async function createIdempotentOrder(
             `Only ${avail} unit(s) available for ${item.name} (${item.size} - ${item.flavor}).`
           );
         }
+        const updatedVariants = prod.variants.map((v) => {
+          if (v.sku !== item.sku) return v;
+          const remaining = Math.max(0, v.stock - item.quantity);
+          return { ...v, stock: remaining, inStock: remaining > 0 };
+        });
+        const totalStock = updatedVariants.reduce((s, v) => s + v.stock, 0);
+        productDocUpdates.push({
+          prod: {
+            ...prod,
+            variants: updatedVariants,
+            stock: totalStock,
+            updatedAt: now,
+          },
+          newStock: totalStock,
+        });
       }
-      await firestore.collection('orders').doc(order.id).set(order);
+      batch.set(firestore.collection('orders').doc(order.id), order);
+      for (const entry of productDocUpdates) {
+        batch.set(
+          firestore.collection('products').doc(entry.prod.id),
+          entry.prod
+        );
+      }
       if (order.customerId) {
         const custRef = firestore.collection('customers').doc(order.customerId);
         const custSnap = await custRef.get();
         if (custSnap.exists) {
-          await custRef.set({ cart: [], updatedAt: now }, { merge: true });
+          batch.set(custRef, { cart: [], updatedAt: now }, { merge: true });
         }
       }
+      await batch.commit();
       return { order, duplicate: false };
     }
 
@@ -537,6 +566,14 @@ export async function listBatches(): Promise<BatchRecord[]> {
   const firestore = getAdminFirestore();
   if (firestore) {
     const snap = await firestore.collection('batches').get();
+    if (snap.empty) {
+      const batch = firestore.batch();
+      for (const rec of SEED_BATCHES) {
+        batch.set(firestore.collection('batches').doc(rec.code), rec);
+      }
+      await batch.commit();
+      return SEED_BATCHES;
+    }
     return snap.docs.map((d) => d.data() as BatchRecord);
   }
   return readLocalDb().batches;
@@ -792,6 +829,30 @@ export async function authenticateDemoCustomer(
   password: string
 ): Promise<CustomerProfile | null> {
   const cleanEmail = email.trim().toLowerCase();
+  const firestore = getAdminFirestore();
+  if (firestore) {
+    const snap = await firestore
+      .collection('customers')
+      .where('email', '==', cleanEmail)
+      .limit(1)
+      .get();
+    if (!snap.empty) {
+      const found = snap.docs[0].data() as CustomerProfile;
+      if (found.demoPassword && found.demoPassword === password) {
+        return stripDemoPassword(found);
+      }
+      return null;
+    }
+    const seedCust = SEED_CUSTOMERS.find(
+      (c) => c.email.toLowerCase() === cleanEmail
+    );
+    if (seedCust && seedCust.demoPassword === password) {
+      await firestore.collection('customers').doc(seedCust.uid).set(seedCust);
+      return stripDemoPassword(seedCust);
+    }
+    return null;
+  }
+
   const db = readLocalDb();
   const customers = db.customers ?? [];
   const found = customers.find((c) => c.email.toLowerCase() === cleanEmail);
@@ -808,12 +869,37 @@ export async function registerDemoCustomer(input: {
   password: string;
 }): Promise<{ ok: true; customer: CustomerProfile } | { ok: false; error: string }> {
   const cleanEmail = input.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const firestore = getAdminFirestore();
+
+  if (firestore) {
+    const existingSnap = await firestore
+      .collection('customers')
+      .where('email', '==', cleanEmail)
+      .limit(1)
+      .get();
+    if (!existingSnap.empty) {
+      return { ok: false, error: 'An account with this email already exists.' };
+    }
+    const created: CustomerProfile = {
+      uid: `demo-cust-${Date.now().toString(36)}`,
+      name: input.name.trim(),
+      email: cleanEmail,
+      phone: input.phone?.trim() || '',
+      demoPassword: input.password,
+      addresses: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await firestore.collection('customers').doc(created.uid).set(created);
+    return { ok: true, customer: stripDemoPassword(created) };
+  }
+
   const db = readLocalDb();
   const customers = db.customers ?? [];
   if (customers.some((c) => c.email.toLowerCase() === cleanEmail)) {
     return { ok: false, error: 'An account with this email already exists.' };
   }
-  const now = new Date().toISOString();
   const created: CustomerProfile = {
     uid: `demo-cust-${Date.now().toString(36)}`,
     name: input.name.trim(),
@@ -834,6 +920,21 @@ export async function resetDemoCustomerPassword(
   newPassword: string
 ): Promise<boolean> {
   const cleanEmail = email.trim().toLowerCase();
+  const firestore = getAdminFirestore();
+  if (firestore) {
+    const snap = await firestore
+      .collection('customers')
+      .where('email', '==', cleanEmail)
+      .limit(1)
+      .get();
+    if (snap.empty) return false;
+    await snap.docs[0].ref.set(
+      { demoPassword: newPassword, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    return true;
+  }
+
   const db = readLocalDb();
   const customers = db.customers ?? [];
   const idx = customers.findIndex((c) => c.email.toLowerCase() === cleanEmail);
@@ -910,12 +1011,7 @@ function validateAndClampCartItems(
 }
 
 async function listCatalogProductsForCart(): Promise<Product[]> {
-  const firestore = getAdminFirestore();
-  if (firestore) {
-    const snap = await firestore.collection('products').get();
-    return snap.docs.map((d) => d.data() as Product);
-  }
-  return readLocalDb().products;
+  return listProducts();
 }
 
 export async function validateAndClampCart(

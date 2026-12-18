@@ -116,14 +116,23 @@ npm run build:admin
 
 ## Independent Vercel Deployment
 
+> **Note on GitHub Pages**: This repository is a Next.js App Router monorepo with Server-Side Rendering and Route Handlers (`/api/*`). Static GitHub Pages renders `README.md` instead of executing Next.js servers. Deploy `apps/storefront` and `apps/admin` as two independent Vercel projects pointing to a **shared Firebase project (Cloud Firestore + Firebase Auth)** — local `.ofs-data/db.json` storage is disabled on Vercel.
+
 Create two separate Vercel projects connected to this repository:
 
-1. **Storefront Project**
+1. **Storefront Project (`apps/storefront`)**
    - **Root Directory**: `apps/storefront`
-   - Uses `apps/storefront/vercel.json` (`installCommand`: `cd ../.. && npm install`, `buildCommand`: `cd ../.. && npm run build:storefront`)
-   - Configure Storefront env vars (`NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_ADMIN_*`, `NEXT_PUBLIC_RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `NEXT_PUBLIC_ADMIN_URL`).
+   - **Install Command**: `cd ../.. && npm install` (defined in `apps/storefront/vercel.json`)
+   - **Build Command**: `cd ../.. && npm run build:storefront` (defined in `apps/storefront/vercel.json`)
+   - **Output Directory**: `.next` (default)
+   - **Env Template**: See `apps/storefront/.env.example` (uses shared `NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_ADMIN_*`, `CUSTOMER_SESSION_SECRET`, and optional Razorpay Test Mode `rzp_test_*`).
 
-2. **Admin Portal Project**
+2. **Admin Portal Project (`apps/admin`)**
    - **Root Directory**: `apps/admin`
-   - Uses `apps/admin/vercel.json` (`installCommand`: `cd ../.. && npm install`, `buildCommand`: `cd ../.. && npm run build:admin`)
-   - Configure Admin env vars (`NEXT_PUBLIC_FIREBASE_*`, `FIREBASE_ADMIN_*`, `NEXT_PUBLIC_ADMIN_EMAILS`, `CLOUDINARY_*`, `NEXT_PUBLIC_STOREFRONT_URL`).
+   - **Install Command**: `cd ../.. && npm install` (defined in `apps/admin/vercel.json`)
+   - **Build Command**: `cd ../.. && npm run build:admin` (defined in `apps/admin/vercel.json`)
+   - **Output Directory**: `.next` (default)
+   - **Env Template**: See `apps/admin/.env.example` (uses the **same** `NEXT_PUBLIC_FIREBASE_*` and `FIREBASE_ADMIN_*` credentials as Storefront, plus `NEXT_PUBLIC_ADMIN_EMAILS`, `ADMIN_DEMO_PASSCODE`, and `CLOUDINARY_*`).
+
+### Seeding the Shared Firebase Firestore Demo Database
+Once `FIREBASE_ADMIN_PROJECT_ID`, `FIREBASE_ADMIN_CLIENT_EMAIL`, and `FIREBASE_ADMIN_PRIVATE_KEY` are set locally in `.env.local`, run `npm run seed` from the root to populate the shared Cloud Firestore collections (`products`, `batches`, `orders`, `consultations`, `customers`). Both Vercel apps will read and write to that shared Firestore database automatically.

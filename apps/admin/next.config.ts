@@ -8,6 +8,7 @@ const nextConfig: NextConfig = {
     '@ofs/firebase',
     '@ofs/demo-db',
   ],
+  serverExternalPackages: ['firebase-admin'],
   images: {
     unoptimized: true,
     remotePatterns: [
