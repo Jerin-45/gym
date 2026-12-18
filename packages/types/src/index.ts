@@ -51,6 +51,15 @@ export interface Product {
   shortDesc: string;
   description: string;
   usage: string;
+  ingredients?: string;
+  nutritionFacts?: {
+    servingSize: string;
+    note?: string;
+    rows: { nutrient: string; amount: string }[];
+  };
+  allergenInfo?: string;
+  manufacturerInfo?: string;
+  expiryDetails?: string;
   batchCode: string;
   image: string;
   images: string[];
@@ -88,16 +97,50 @@ export type OrderStatus =
   | 'delivered'
   | 'cancelled';
 
+export interface SavedAddress {
+  id: string;
+  label: string;
+  recipientName: string;
+  phone: string;
+  houseNumber?: string;
+  street?: string;
+  landmark?: string;
+  line1: string;
+  city: string;
+  state?: string;
+  pincode: string;
+  isDefault: boolean;
+}
+
+export interface CustomerProfile {
+  uid: string;
+  name: string;
+  email: string;
+  phone?: string;
+  demoPassword?: string;
+  addresses: SavedAddress[];
+  cart?: CartItem[];
+  wishlist?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Order {
   id: string;
+  idempotencyKey?: string;
+  customerId?: string;
   createdAt: string;
   updatedAt: string;
   customerName: string;
   phone: string;
   email?: string;
   fulfillment: FulfillmentType;
+  houseNumber?: string;
+  street?: string;
+  landmark?: string;
   address?: string;
   city?: string;
+  state?: string;
   pincode?: string;
   paymentMethod: PaymentMethod;
   paymentStatus: 'paid' | 'pending' | 'pay_at_store';
@@ -140,6 +183,8 @@ export interface DemoDatabase {
   orders: Order[];
   batches: BatchRecord[];
   consultations: ConsultationRequest[];
+  customers?: CustomerProfile[];
+  guestCarts?: Record<string, CartItem[]>;
 }
 
 export interface DashboardMetrics {

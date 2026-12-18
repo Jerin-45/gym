@@ -14,6 +14,10 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const hasRazorpayKey = Boolean(
+    process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID?.trim()
+  );
+
   return (
     <html lang="en">
       <head>
@@ -30,10 +34,12 @@ export default function RootLayout({
       </head>
       <body className="bg-white text-[#101010] antialiased selection:bg-[#D90429] selection:text-white">
         <StorefrontProvider>{children}</StorefrontProvider>
-        <Script
-          src="https://checkout.razorpay.com/v1/checkout.js"
-          strategy="lazyOnload"
-        />
+        {hasRazorpayKey && (
+          <Script
+            src="https://checkout.razorpay.com/v1/checkout.js"
+            strategy="lazyOnload"
+          />
+        )}
       </body>
     </html>
   );

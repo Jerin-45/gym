@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Check,
   CheckCircle2,
   Heart,
   Instagram,
+  Lock,
   MapPin,
   Minus,
   Plus,
@@ -15,16 +17,11 @@ import {
   Tag,
   Trash2,
   Truck,
-  User,
 } from 'lucide-react';
-import {
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signOut,
-} from 'firebase/auth';
 import type {
   BatchRecord,
   CartItem,
+  CustomerProfile,
   FulfillmentType,
   Order,
   PaymentMethod,
@@ -32,14 +29,9 @@ import type {
   ProductVariant,
 } from '@ofs/types';
 import {
-  getFirebaseClientAuth,
-  isFirebaseClientConfigured,
-} from '@ofs/firebase';
-import {
   OFS_BRAND,
   calculateCartTotals,
   formatINR,
-  formatOrderStatusLabel,
   getCloudinaryImageUrl,
 } from '@ofs/utils';
 import {
@@ -260,6 +252,16 @@ export const ProductDetailDialog: React.FC<{
                 </span>
               </Button>
             </div>
+
+            <div className="mt-3">
+              <Link
+                href={`/product/${product.slug}`}
+                onClick={onClose}
+                className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#D90429] hover:underline"
+              >
+                <span>Open Full Product Details & PIN Checker →</span>
+              </Link>
+            </div>
           </div>
         </div>
 
@@ -327,9 +329,16 @@ export const CartDrawer: React.FC<{
   open: boolean;
   onClose: () => void;
   cart: CartItem[];
+  products: Product[];
   promoCode: string;
   onUpdateQty: (sku: string, qty: number) => void;
+  onChangeVariant: (
+    oldSku: string,
+    newVariant: ProductVariant,
+    product: Product
+  ) => void;
   onRemove: (sku: string) => void;
+  onMoveToWishlist: (item: CartItem) => void;
   onApplyPromo: (code: string) => { ok: boolean; message: string };
   onClearPromo: () => void;
   onCheckout: () => void;
@@ -337,9 +346,12 @@ export const CartDrawer: React.FC<{
   open,
   onClose,
   cart,
+  products,
   promoCode,
   onUpdateQty,
+  onChangeVariant,
   onRemove,
+  onMoveToWishlist,
   onApplyPromo,
   onClearPromo,
   onCheckout,
@@ -366,6 +378,12 @@ export const CartDrawer: React.FC<{
   const handlePromo = (e: React.FormEvent) => {
     e.preventDefault();
     const res = onApplyPromo(codeInput);
+    setPromoMsg({ ok: res.ok, text: res.message });
+    if (res.ok) setCodeInput('');
+  };
+
+  const quickApplyCoupon = (code: string) => {
+    const res = onApplyPromo(code);
     setPromoMsg({ ok: res.ok, text: res.message });
     if (res.ok) setCodeInput('');
   };
@@ -422,73 +440,161 @@ export const CartDrawer: React.FC<{
       ) : (
         <>
           <div className="flex-1 divide-y divide-[#E5E5E5] px-5">
-            {cart.map((item) => (
-              <div key={item.sku} className="py-4 flex gap-3.5">
-                <img
-                  src={getCloudinaryImageUrl(item.image)}
-                  alt={item.name}
-                  className="w-16 h-16 object-contain bg-[#F5F5F5] border border-[#E5E5E5] p-1 shrink-0"
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-heading text-base font-bold uppercase leading-tight text-[#101010]">
-                      {item.name}
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => onRemove(item.sku)}
-                      aria-label={`Remove ${item.name}`}
-                      className="text-[#737373] hover:text-[#D90429] p-0.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <p className="text-xs text-[#525252] mt-0.5">
-                    {item.size} · {item.flavor}
-                  </p>
-                  <div className="mt-2.5 flex items-center justify-between gap-2">
-                    <div className="inline-flex items-center border border-[#E5E5E5] h-8 bg-white">
+            {cart.map((item) => {
+              const product = products.find((p) => p.id === item.productId);
+              const liveVariant = product?.variants.find(
+                (v) => v.sku === item.sku
+              );
+              const maxStock = liveVariant
+                ? liveVariant.inStock
+                  ? liveVariant.stock
+                  : 0
+                : item.quantity;
+              const atMaxStock = liveVariant ? item.quantity >= maxStock : false;
+
+              return (
+                <div key={item.sku} className="py-4 flex gap-3.5">
+                  <img
+                    src={getCloudinaryImageUrl(item.image)}
+                    alt={item.name}
+                    className="w-16 h-16 object-contain bg-[#F5F5F5] border border-[#E5E5E5] p-1 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-heading text-base font-bold uppercase leading-tight text-[#101010]">
+                          {item.name}
+                        </h3>
+                        <p className="text-[11px] text-[#525252] mt-0.5">
+                          Unit Price: <strong className="text-[#101010]">{formatINR(item.price)}</strong>
+                        </p>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => onUpdateQty(item.sku, item.quantity - 1)}
-                        className="w-7 h-full flex items-center justify-center hover:bg-[#F5F5F5] cursor-pointer"
-                        aria-label="Decrease quantity"
+                        onClick={() => onRemove(item.sku)}
+                        aria-label={`Remove ${item.name}`}
+                        className="text-[#737373] hover:text-[#D90429] p-0.5 cursor-pointer"
                       >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <span className="w-8 text-center text-xs font-bold tabular-nums">
-                        {item.quantity}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onUpdateQty(item.sku, item.quantity + 1)}
-                        className="w-7 h-full flex items-center justify-center hover:bg-[#F5F5F5] cursor-pointer"
-                        aria-label="Increase quantity"
-                      >
-                        <Plus className="w-3 h-3" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
-                    <span className="font-heading text-lg font-bold text-[#101010] tabular-nums">
-                      {formatINR(item.price * item.quantity)}
-                    </span>
+
+                    {product && product.variants.length > 1 ? (
+                      <div className="mt-2">
+                        <select
+                          aria-label={`Select variant for ${item.name}`}
+                          value={item.sku}
+                          onChange={(e) => {
+                            const nextV = product.variants.find(
+                              (v) => v.sku === e.target.value
+                            );
+                            if (nextV) onChangeVariant(item.sku, nextV, product);
+                          }}
+                          className="w-full h-8 px-2 text-xs bg-[#F5F5F5] border border-[#E5E5E5] text-[#101010] focus:border-[#101010] focus:outline-none"
+                        >
+                          {product.variants.map((v) => (
+                            <option
+                              key={v.sku}
+                              value={v.sku}
+                              disabled={!v.inStock || v.stock <= 0}
+                            >
+                              {v.size} · {v.flavor} — {formatINR(v.price)}
+                              {!v.inStock || v.stock <= 0 ? ' (Out of stock)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#525252] mt-0.5">
+                        {item.size} · {item.flavor}
+                      </p>
+                    )}
+
+                    <div className="mt-2.5 flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center border border-[#E5E5E5] h-8 bg-white">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateQty(item.sku, item.quantity - 1)}
+                          className="w-7 h-full flex items-center justify-center hover:bg-[#F5F5F5] cursor-pointer"
+                          aria-label="Decrease quantity"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="w-8 text-center text-xs font-bold tabular-nums">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={atMaxStock}
+                          onClick={() => onUpdateQty(item.sku, item.quantity + 1)}
+                          className="w-7 h-full flex items-center justify-center hover:bg-[#F5F5F5] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          aria-label="Increase quantity"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <span className="font-heading text-lg font-bold text-[#101010] tabular-nums">
+                        {formatINR(item.price * item.quantity)}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 flex items-center justify-between text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => onMoveToWishlist(item)}
+                        className="inline-flex items-center gap-1 font-semibold text-[#525252] hover:text-[#D90429] cursor-pointer"
+                      >
+                        <Heart className="w-3 h-3" />
+                        <span>Save to Wishlist</span>
+                      </button>
+                      {liveVariant && (
+                        <span
+                          className={
+                            liveVariant.stock <= 5
+                              ? 'font-semibold text-[#D90429]'
+                              : 'text-[#737373]'
+                          }
+                        >
+                          {liveVariant.stock <= 5
+                            ? `Only ${liveVariant.stock} left`
+                            : `${liveVariant.stock} in stock`}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
-          <div className="p-5 bg-[#F5F5F5] border-t border-[#E5E5E5] space-y-4 shrink-0">
+          <div className="p-5 bg-[#F5F5F5] border-t border-[#E5E5E5] space-y-3.5 shrink-0">
             <form onSubmit={handlePromo} className="flex gap-2">
               <Input
                 value={codeInput}
                 onChange={(e) => setCodeInput(e.target.value)}
-                placeholder="Promo code (try OFS10)"
+                placeholder="Coupon code (OFS10, FIRST100, GYMCOMBO)"
                 className="!h-10 !text-xs uppercase flex-1"
               />
               <Button type="submit" variant="secondary" size="sm" className="!h-10">
                 Apply
               </Button>
             </form>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-[#525252]">
+                Sample Coupons:
+              </span>
+              {(['OFS10', 'FIRST100', 'GYMCOMBO'] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => quickApplyCoupon(code)}
+                  className="px-2 py-0.5 font-mono font-bold bg-white border border-[#E5E5E5] hover:border-[#101010] text-[#101010] cursor-pointer"
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
 
             {promoCode && (
               <div className="flex items-center justify-between px-3 py-1.5 bg-[#FFB703]/25 border border-[#FFB703] text-xs font-semibold text-[#101010]">
@@ -545,9 +651,18 @@ export const CartDrawer: React.FC<{
               </div>
             </div>
 
-            <Button variant="primary" size="lg" fullWidth onClick={onCheckout}>
-              Proceed to Checkout
-            </Button>
+            <div className="space-y-2">
+              <Button variant="primary" size="lg" fullWidth onClick={onCheckout}>
+                Proceed to Checkout
+              </Button>
+              <a
+                href="/cart"
+                onClick={onClose}
+                className="w-full h-10 inline-flex items-center justify-center border border-[#101010] bg-white text-[#101010] hover:bg-[#101010] hover:text-white text-xs font-bold uppercase tracking-wider rounded-[2px] transition-colors"
+              >
+                View Full Shopping Cart
+              </a>
+            </div>
           </div>
         </>
       )}
@@ -569,8 +684,9 @@ export const CheckoutDialog: React.FC<{
   onClose: () => void;
   cart: CartItem[];
   promoCode: string;
+  customerUser: CustomerProfile | null;
   onOrderCreated: (order: Order) => void;
-}> = ({ open, onClose, cart, promoCode, onOrderCreated }) => {
+}> = ({ open, onClose, cart, promoCode, customerUser, onOrderCreated }) => {
   const [fulfillment, setFulfillment] = useState<FulfillmentType>('delivery');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('razorpay');
   const [fullName, setFullName] = useState('');
@@ -583,6 +699,25 @@ export const CheckoutDialog: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+
+  useEffect(() => {
+    if (!customerUser) return;
+    setFullName((prev) => prev || customerUser.name || '');
+    setEmail(customerUser.email || '');
+    setPhone((prev) => prev || customerUser.phone || '');
+    const defAddr =
+      customerUser.addresses.find((a) => a.isDefault) ??
+      customerUser.addresses[0];
+    if (defAddr) {
+      setAddress((prev) => prev || defAddr.line1);
+      setCity(defAddr.city || 'Madurai');
+      setPincode(defAddr.pincode || '625009');
+      if (defAddr.phone) setPhone((prev) => prev || defAddr.phone);
+      if (defAddr.recipientName) {
+        setFullName((prev) => prev || defAddr.recipientName);
+      }
+    }
+  }, [customerUser, open]);
 
   const totals = calculateCartTotals(cart, promoCode, fulfillment);
 
@@ -768,10 +903,49 @@ export const CheckoutDialog: React.FC<{
             </TableBody>
           </Table>
 
-          <div className="flex justify-end">
+          <div className="flex justify-between items-center gap-3">
+            <Link
+              href="/account"
+              onClick={handleClose}
+              className="text-xs font-bold uppercase tracking-wider text-[#D90429] hover:underline"
+            >
+              Track in My Account →
+            </Link>
             <Button variant="primary" size="md" onClick={handleClose}>
               Continue Shopping
             </Button>
+          </div>
+        </div>
+      ) : !customerUser ? (
+        <div className="p-6 sm:p-10 text-center space-y-5">
+          <div className="w-14 h-14 bg-[#101010] text-[#FFB703] flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div>
+            <Heading as="h3" size="lg" className="text-[#101010]">
+              Sign In Required Before Placing Order
+            </Heading>
+            <p className="text-sm text-[#525252] max-w-md mx-auto mt-2">
+              Your cart items are preserved. Sign in or create an OFS Athlete
+              account to protect your order history, delivery tracking, and
+              saved addresses.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Link
+              href="/login?next=/shop"
+              onClick={handleClose}
+              className="inline-flex items-center justify-center h-11 px-6 bg-[#D90429] hover:bg-[#B00320] text-white text-xs font-bold uppercase tracking-[0.08em] rounded-[2px]"
+            >
+              Sign In to Checkout
+            </Link>
+            <Link
+              href="/register?next=/shop"
+              onClick={handleClose}
+              className="inline-flex items-center justify-center h-11 px-6 border border-[#101010] text-[#101010] hover:bg-[#101010] hover:text-white text-xs font-bold uppercase tracking-[0.08em] rounded-[2px]"
+            >
+              Create Account
+            </Link>
           </div>
         </div>
       ) : (
@@ -855,6 +1029,35 @@ export const CheckoutDialog: React.FC<{
 
               {fulfillment === 'delivery' ? (
                 <div className="space-y-4">
+                  {customerUser.addresses.length > 0 && (
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#525252] mb-1.5">
+                        Saved Addresses
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {customerUser.addresses.map((addr) => (
+                          <button
+                            key={addr.id}
+                            type="button"
+                            onClick={() => {
+                              setAddress(addr.line1);
+                              setCity(addr.city);
+                              setPincode(addr.pincode);
+                              if (addr.phone) setPhone(addr.phone);
+                              if (addr.recipientName) setFullName(addr.recipientName);
+                            }}
+                            className={`px-3 py-1.5 text-xs font-semibold border rounded-[2px] cursor-pointer ${
+                              address === addr.line1
+                                ? 'bg-[#101010] text-white border-[#101010]'
+                                : 'bg-[#F5F5F5] text-[#101010] border-[#E5E5E5] hover:border-[#101010]'
+                            }`}
+                          >
+                            {addr.label} ({addr.pincode})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <FormField
                     label="Delivery Address"
                     htmlFor="co-addr"
@@ -1184,7 +1387,7 @@ export const WishlistDialog: React.FC<{
   products: Product[];
   wishlistIds: string[];
   onToggleWishlist: (id: string) => void;
-  onAddToCart: (product: Product, variant: ProductVariant, qty?: number) => void;
+  onMoveToCart: (product: Product, variant?: ProductVariant, qty?: number) => void;
   onQuickView: (product: Product) => void;
 }> = ({
   open,
@@ -1192,10 +1395,13 @@ export const WishlistDialog: React.FC<{
   products,
   wishlistIds,
   onToggleWishlist,
-  onAddToCart,
+  onMoveToCart,
   onQuickView,
 }) => {
   const saved = products.filter((p) => wishlistIds.includes(p.id));
+  const [selectedSkuByProduct, setSelectedSkuByProduct] = useState<
+    Record<string, string>
+  >({});
 
   return (
     <Dialog
@@ -1219,19 +1425,25 @@ export const WishlistDialog: React.FC<{
         ) : (
           <div className="divide-y divide-[#E5E5E5] border border-[#E5E5E5]">
             {saved.map((product) => {
-              const v = product.variants[0];
+              const chosenSku = selectedSkuByProduct[product.id];
+              const v =
+                product.variants.find((item) => item.sku === chosenSku) ||
+                product.variants.find((item) => item.inStock && item.stock > 0) ||
+                product.variants[0];
+              const canMove = Boolean(v && v.inStock && v.stock > 0);
+
               return (
                 <div
                   key={product.id}
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white"
                 >
-                  <div className="flex items-center gap-3.5">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     <img
                       src={getCloudinaryImageUrl(product.image)}
                       alt={product.name}
                       className="w-16 h-16 object-contain bg-[#F5F5F5] border border-[#E5E5E5] p-1 shrink-0"
                     />
-                    <div>
+                    <div className="min-w-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -1242,9 +1454,37 @@ export const WishlistDialog: React.FC<{
                       >
                         {product.name}
                       </button>
-                      <p className="text-xs text-[#525252]">
-                        {v.size} · {v.flavor}
-                      </p>
+                      {product.variants.length > 1 ? (
+                        <select
+                          aria-label={`Select variant for ${product.name}`}
+                          value={v.sku}
+                          onChange={(e) =>
+                            setSelectedSkuByProduct((prev) => ({
+                              ...prev,
+                              [product.id]: e.target.value,
+                            }))
+                          }
+                          className="mt-1 block h-8 px-2 text-xs bg-[#F5F5F5] border border-[#E5E5E5] text-[#101010]"
+                        >
+                          {product.variants.map((variant) => (
+                            <option
+                              key={variant.sku}
+                              value={variant.sku}
+                              disabled={!variant.inStock || variant.stock <= 0}
+                            >
+                              {variant.size} · {variant.flavor} —{' '}
+                              {formatINR(variant.price)}
+                              {!variant.inStock || variant.stock <= 0
+                                ? ' (Out of stock)'
+                                : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <p className="text-xs text-[#525252]">
+                          {v.size} · {v.flavor}
+                        </p>
+                      )}
                       <p className="font-heading text-lg font-bold text-[#101010] mt-0.5">
                         {formatINR(v.price)}
                       </p>
@@ -1254,13 +1494,13 @@ export const WishlistDialog: React.FC<{
                     <Button
                       variant="primary"
                       size="sm"
+                      disabled={!canMove}
                       onClick={() => {
-                        onAddToCart(product, v, 1);
-                        onClose();
+                        onMoveToCart(product, v, 1);
                       }}
                     >
                       <ShoppingBag className="w-3.5 h-3.5" />
-                      <span>Add to Cart</span>
+                      <span>{canMove ? 'Move to Cart' : 'Out of Stock'}</span>
                     </Button>
                     <button
                       type="button"
@@ -1275,275 +1515,6 @@ export const WishlistDialog: React.FC<{
               );
             })}
           </div>
-        )}
-      </div>
-    </Dialog>
-  );
-};
-
-/* ---------------- Customer Account & Order Lookup Dialog ---------------- */
-export const AccountDialog: React.FC<{
-  open: boolean;
-  onClose: () => void;
-  customerUser: { name: string; email?: string; phone?: string } | null;
-  onSetCustomerUser: (
-    user: { name: string; email?: string; phone?: string } | null
-  ) => void;
-}> = ({ open, onClose, customerUser, onSetCustomerUser }) => {
-  const firebaseEnabled = isFirebaseClientConfigured();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  const fetchCustomerOrders = async (qPhone?: string, qEmail?: string) => {
-    const params = new URLSearchParams();
-    if (qPhone) params.set('phone', qPhone);
-    if (qEmail) params.set('email', qEmail);
-    const res = await fetch(`/api/orders?${params.toString()}`);
-    if (res.ok) {
-      const data = (await res.json()) as { orders: Order[] };
-      setOrders(data.orders);
-    }
-  };
-
-  useEffect(() => {
-    if (open && customerUser) {
-      void fetchCustomerOrders(customerUser.phone, customerUser.email);
-    }
-  }, [open, customerUser]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      if (firebaseEnabled) {
-        const auth = getFirebaseClientAuth();
-        if (!auth) throw new Error('Firebase Auth unavailable');
-        if (mode === 'register') {
-          const cred = await createUserWithEmailAndPassword(
-            auth,
-            email,
-            password
-          );
-          onSetCustomerUser({
-            name: name || cred.user.email || 'OFS Athlete',
-            email: cred.user.email || email,
-            phone,
-          });
-        } else {
-          const cred = await signInWithEmailAndPassword(auth, email, password);
-          onSetCustomerUser({
-            name: cred.user.displayName || email.split('@')[0],
-            email: cred.user.email || email,
-            phone,
-          });
-        }
-      } else {
-        if (!phone.trim() && !email.trim()) {
-          throw new Error(
-            'Enter your mobile number or email to access your orders.'
-          );
-        }
-        onSetCustomerUser({
-          name: name.trim() || 'OFS Athlete',
-          email: email.trim() || undefined,
-          phone: phone.trim() || undefined,
-        });
-        await fetchCustomerOrders(phone.trim(), email.trim());
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    if (firebaseEnabled) {
-      const auth = getFirebaseClientAuth();
-      if (auth) await signOut(auth);
-    }
-    onSetCustomerUser(null);
-    setOrders([]);
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title={customerUser ? `Welcome, ${customerUser.name}` : 'Athlete Account'}
-      subtitle="Olympia Fitness Solution · Orders & Profile"
-      maxWidth="lg"
-    >
-      <div className="p-5 sm:p-7">
-        {customerUser ? (
-          <div className="space-y-6">
-            <div className="p-4 bg-[#F5F5F5] border border-[#E5E5E5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-[#101010] text-white flex items-center justify-center">
-                  <User className="w-5 h-5" />
-                </div>
-                <div className="text-xs">
-                  <p className="font-bold uppercase tracking-wider text-[#101010]">
-                    {customerUser.name}
-                  </p>
-                  <p className="text-[#525252]">
-                    {[customerUser.phone, customerUser.email]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                </div>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void handleSignOut()}
-              >
-                Sign Out
-              </Button>
-            </div>
-
-            <div>
-              <Heading as="h3" size="sm" className="text-[#101010] mb-3">
-                Your Order History ({orders.length})
-              </Heading>
-              {orders.length === 0 ? (
-                <p className="text-sm text-[#525252] p-5 bg-[#F5F5F5] border border-[#E5E5E5]">
-                  No orders matched for this mobile/email yet. Orders placed
-                  during checkout appear here automatically.
-                </p>
-              ) : (
-                <Table>
-                  <TableHead>
-                    <TableRow className="hover:bg-[#101010]">
-                      <TableHeaderCell>Order ID</TableHeaderCell>
-                      <TableHeaderCell>Fulfillment</TableHeaderCell>
-                      <TableHeaderCell>Total</TableHeaderCell>
-                      <TableHeaderCell>Status</TableHeaderCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {orders.map((o) => (
-                      <TableRow key={o.id}>
-                        <TableCell className="font-mono text-xs font-bold">
-                          {o.id}
-                        </TableCell>
-                        <TableCell className="text-xs uppercase">
-                          {o.fulfillment}
-                        </TableCell>
-                        <TableCell className="font-bold">
-                          {formatINR(o.total)}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="gold">
-                            {formatOrderStatusLabel(o.status)}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <p className="text-sm text-[#525252]">
-              {firebaseEnabled
-                ? 'Sign in or create an OFS Athlete account to track orders and save stacks.'
-                : 'Enter your mobile number or email to view your OFS Madurai orders and fulfillment status.'}
-            </p>
-
-            {(!firebaseEnabled || mode === 'register') && (
-              <FormField label="Your Name" htmlFor="acc-name">
-                <Input
-                  id="acc-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Athlete Name"
-                />
-              </FormField>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormField label="Mobile Number" htmlFor="acc-phone">
-                <Input
-                  id="acc-phone"
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="10-digit mobile"
-                />
-              </FormField>
-              <FormField
-                label="Email Address"
-                htmlFor="acc-email"
-                required={firebaseEnabled}
-              >
-                <Input
-                  id="acc-email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                />
-              </FormField>
-            </div>
-
-            {firebaseEnabled && (
-              <FormField label="Password" htmlFor="acc-pw" required>
-                <Input
-                  id="acc-pw"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                />
-              </FormField>
-            )}
-
-            {error && (
-              <p className="text-xs font-semibold text-[#D90429]" role="alert">
-                {error}
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              {firebaseEnabled ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMode((m) => (m === 'login' ? 'register' : 'login'))
-                  }
-                  className="text-xs font-bold underline text-[#101010] cursor-pointer"
-                >
-                  {mode === 'login'
-                    ? 'New athlete? Create an account'
-                    : 'Already registered? Sign in'}
-                </button>
-              ) : (
-                <span className="text-xs text-[#525252]">
-                  Instant order status lookup via shared OFS backend
-                </span>
-              )}
-
-              <Button type="submit" variant="primary" disabled={loading}>
-                {loading
-                  ? 'Checking...'
-                  : firebaseEnabled
-                    ? mode === 'login'
-                      ? 'Sign In'
-                      : 'Create Account'
-                    : 'Continue & View Orders'}
-              </Button>
-            </div>
-          </form>
         )}
       </div>
     </Dialog>

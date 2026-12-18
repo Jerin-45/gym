@@ -1,11 +1,14 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootDir = path.resolve(__dirname, '..');
+const rootDir = fs.realpathSync.native
+  ? fs.realpathSync.native(path.resolve(__dirname, '..'))
+  : path.resolve(__dirname, '..');
 
 function parseCliArgs(argv) {
   const result = {};
@@ -24,15 +27,22 @@ function parseCliArgs(argv) {
   return result;
 }
 
-function isPortAvailable(port) {
+function canBind(listenOptions) {
   return new Promise((resolve) => {
     const server = net.createServer();
     server.unref();
     server.on('error', () => resolve(false));
-    server.listen({ port, host: '127.0.0.1' }, () => {
+    server.listen(listenOptions, () => {
       server.close(() => resolve(true));
     });
   });
+}
+
+async function isPortAvailable(port) {
+  // Next.js binds without a hostname (dual-stack `::` on Windows), so check both `::` and `127.0.0.1`.
+  const dualStackOk = await canBind({ port });
+  if (!dualStackOk) return false;
+  return canBind({ port, host: '127.0.0.1' });
 }
 
 async function resolvePort(preferredPort, excludePorts = new Set()) {
@@ -112,11 +122,17 @@ async function main() {
   const nextBin = path.join(rootDir, 'node_modules', 'next', 'dist', 'bin', 'next');
 
   const spawnApp = (appName, appDir, port, colorCode) => {
+    const appCwd = path.join(rootDir, appDir);
+    const nextCacheDir = path.join(appCwd, '.next');
+    // Prevent Next.js 15 server/manifest mismatch when switching from `next build` to `next dev`.
+    if (fs.existsSync(path.join(nextCacheDir, 'BUILD_ID'))) {
+      fs.rmSync(nextCacheDir, { recursive: true, force: true });
+    }
     const child = spawn(
       process.execPath,
       [nextBin, 'dev', '--port', String(port)],
       {
-        cwd: path.join(rootDir, appDir),
+        cwd: appCwd,
         env: { ...sharedEnv, PORT: String(port) },
         stdio: ['ignore', 'pipe', 'pipe'],
       }

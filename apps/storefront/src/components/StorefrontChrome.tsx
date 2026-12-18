@@ -38,9 +38,7 @@ export const StorefrontHeader: React.FC<{ initialSearchQuery?: string }> = ({
     customerUser,
     openCart,
     openWishlist,
-    openAccount,
     openBatchVerifier,
-    openQuickView,
   } = useStorefront();
 
   const [query, setQuery] = useState(initialSearchQuery);
@@ -229,11 +227,11 @@ export const StorefrontHeader: React.FC<{ initialSearchQuery?: string }> = ({
                         </div>
                       )}
                       {suggestions.products.map((p) => (
-                        <button
+                        <Link
                           key={p.id}
-                          type="button"
-                          onMouseDown={() => openQuickView(p)}
-                          className="w-full p-2.5 flex items-center gap-3 text-left hover:bg-[#F5F5F5] cursor-pointer"
+                          href={`/product/${p.slug}`}
+                          onMouseDown={() => router.push(`/product/${p.slug}`)}
+                          className="w-full p-2.5 flex items-center gap-3 text-left hover:bg-[#F5F5F5]"
                         >
                           <img
                             src={getCloudinaryImageUrl(p.image)}
@@ -248,7 +246,7 @@ export const StorefrontHeader: React.FC<{ initialSearchQuery?: string }> = ({
                               {formatINR(p.variants[0].price)}
                             </p>
                           </div>
-                        </button>
+                        </Link>
                       ))}
                       <Link
                         href={`/search?q=${encodeURIComponent(query.trim())}`}
@@ -280,17 +278,16 @@ export const StorefrontHeader: React.FC<{ initialSearchQuery?: string }> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={openAccount}
-              className="inline-flex items-center gap-1.5 p-2 sm:px-2.5 text-neutral-200 hover:text-white cursor-pointer"
+            <Link
+              href={customerUser ? '/account' : '/login'}
+              className="inline-flex items-center gap-1.5 p-2 sm:px-2.5 text-neutral-200 hover:text-white"
               aria-label="Customer account"
             >
               <User className="w-5 h-5" />
               <span className="hidden md:inline text-xs font-bold uppercase tracking-wider">
-                {customerUser ? customerUser.name.split(' ')[0] : 'Account'}
+                {customerUser ? customerUser.name.split(' ')[0] : 'Sign In'}
               </span>
-            </button>
+            </Link>
 
             <button
               type="button"
@@ -372,17 +369,14 @@ export const StorefrontHeader: React.FC<{ initialSearchQuery?: string }> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                openAccount();
-              }}
+            <Link
+              href={customerUser ? '/account' : '/login'}
+              onClick={() => setMobileMenuOpen(false)}
+              className="inline-flex items-center justify-center gap-2 h-9 px-3.5 bg-[#101010] text-white text-xs font-bold uppercase tracking-[0.08em] rounded-[2px]"
             >
               <User className="w-3.5 h-3.5" />
-              <span>Account</span>
-            </Button>
+              <span>{customerUser ? 'Account' : 'Sign In'}</span>
+            </Link>
             <Button
               variant="outline"
               size="sm"
@@ -415,7 +409,7 @@ export const StorefrontHeader: React.FC<{ initialSearchQuery?: string }> = ({
 };
 
 export const StorefrontFooter: React.FC = () => {
-  const { openBatchVerifier, openAccount } = useStorefront();
+  const { openBatchVerifier } = useStorefront();
 
   return (
     <footer className="bg-[#101010] text-white border-t border-neutral-800">
@@ -493,13 +487,20 @@ export const StorefrontFooter: React.FC = () => {
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={openAccount}
-                  className="hover:text-white hover:underline cursor-pointer"
+                <Link
+                  href="/cart"
+                  className="hover:text-white hover:underline"
                 >
-                  Track My Order
-                </button>
+                  Shopping Cart
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/account"
+                  className="hover:text-white hover:underline"
+                >
+                  My Account & Orders
+                </Link>
               </li>
             </ul>
           </div>

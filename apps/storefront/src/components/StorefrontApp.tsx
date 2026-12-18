@@ -139,7 +139,7 @@ export const StorefrontApp: React.FC<{ initialProducts: Product[] }> = ({
         (a, b) =>
           Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
           Number(Boolean(b.featured)) - Number(Boolean(a.featured)) ||
-          b.createdAt.localeCompare(a.createdAt)
+          (b.createdAt || '').localeCompare(a.createdAt || '')
       )
       .slice(0, 8);
   }, [products, selectedGoal]);

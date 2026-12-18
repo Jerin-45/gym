@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   BatchRecord,
+  CartItem,
   ConsultationRequest,
+  CustomerProfile,
   DashboardMetrics,
   DemoDatabase,
   Order,
@@ -13,6 +15,7 @@ import { getAdminFirestore, isFirebaseAdminConfigured } from '@ofs/firebase/serv
 import {
   SEED_BATCHES,
   SEED_CONSULTATIONS,
+  SEED_CUSTOMERS,
   SEED_ORDERS,
   SEED_PRODUCTS,
   createSeedDatabase,
@@ -66,11 +69,16 @@ function readLocalDb(): DemoDatabase {
   try {
     const raw = fs.readFileSync(dbPath, 'utf8');
     const parsed = JSON.parse(raw) as DemoDatabase;
-    // Upgrade v1 seed transparently if older schema exists
+    // Upgrade v1/v2 seed transparently if older schema exists
     if (!parsed.version || parsed.version < 2) {
       const upgraded = createSeedDatabase();
       fs.writeFileSync(dbPath, JSON.stringify(upgraded, null, 2), 'utf8');
       return upgraded;
+    }
+    if (!Array.isArray(parsed.customers)) {
+      parsed.customers = structuredClone(SEED_CUSTOMERS);
+      parsed.version = 3;
+      fs.writeFileSync(dbPath, JSON.stringify(parsed, null, 2), 'utf8');
     }
     return parsed;
   } catch {
@@ -96,14 +104,56 @@ export function getPersistenceMode(): 'firestore' | 'local-demo-db' {
   return isFirebaseAdminConfigured() ? 'firestore' : 'local-demo-db';
 }
 
-export function stripPrivateProductFields(product: Product): Product {
+export function normalizeProductRecord(product: Product): Product {
+  const safeImages =
+    Array.isArray(product.images) && product.images.length > 0
+      ? product.images.filter(Boolean)
+      : product.image
+        ? [product.image]
+        : ['/images/whey-isolate.jpg'];
+  const primaryImage = product.image || safeImages[0] || '/images/whey-isolate.jpg';
+  const rawVariants = Array.isArray(product.variants) ? product.variants : [];
+  const safeVariants =
+    rawVariants.length > 0
+      ? rawVariants.map((v) => ({
+          ...v,
+          sku: v.sku || product.sku || product.id.toUpperCase(),
+          size: v.size || product.weight || 'Standard',
+          flavor: v.flavor || product.flavour || 'Original',
+          price: Number(v.price ?? product.price) || 0,
+          mrp: Number(v.mrp ?? product.mrp ?? v.price ?? product.price) || 0,
+          stock: Math.max(0, Number(v.stock) || 0),
+          inStock: Boolean(v.inStock && (Number(v.stock) || 0) > 0),
+        }))
+      : [
+          {
+            sku: product.sku || product.id.toUpperCase(),
+            size: product.weight || 'Standard',
+            flavor: product.flavour || 'Original',
+            price: Number(product.price) || 0,
+            mrp: Number(product.mrp ?? product.price) || 0,
+            purchaseCost: product.purchaseCost,
+            stock: Math.max(0, Number(product.stock) || 0),
+            inStock: Math.max(0, Number(product.stock) || 0) > 0,
+          },
+        ];
+
   return {
     ...product,
-    purchaseCost: undefined,
-    variants: product.variants.map((v) => ({
-      ...v,
-      purchaseCost: undefined,
-    })),
+    image: primaryImage,
+    images: safeImages,
+    variants: safeVariants,
+    createdAt: product.createdAt || new Date(0).toISOString(),
+    updatedAt: product.updatedAt || product.createdAt || new Date(0).toISOString(),
+  };
+}
+
+export function stripPrivateProductFields(product: Product): Product {
+  const normalized = normalizeProductRecord(product);
+  const { purchaseCost: _ignoredCost, variants, ...rest } = normalized;
+  return {
+    ...rest,
+    variants: variants.map(({ purchaseCost: _ignoredVariantCost, ...v }) => v),
   };
 }
 
@@ -121,11 +171,11 @@ export async function listProducts(): Promise<Product[]> {
         batch.set(firestore.collection('products').doc(product.id), product);
       }
       await batch.commit();
-      return seed.products;
+      return seed.products.map(normalizeProductRecord);
     }
-    return snap.docs.map((d) => d.data() as Product);
+    return snap.docs.map((d) => normalizeProductRecord(d.data() as Product));
   }
-  return readLocalDb().products;
+  return readLocalDb().products.map(normalizeProductRecord);
 }
 
 /**
@@ -227,40 +277,235 @@ export async function listOrders(): Promise<Order[]> {
   );
 }
 
-export async function createOrder(
-  input: Omit<Order, 'id' | 'createdAt' | 'updatedAt' | 'status'>
-): Promise<Order> {
-  const now = new Date().toISOString();
-  const order: Order = {
-    ...input,
-    id: `OFS-${Math.floor(100000 + Math.random() * 900000)}`,
-    createdAt: now,
-    updatedAt: now,
-    status: input.paymentStatus === 'paid' ? 'confirmed' : 'pending',
-  };
+export class InsufficientStockError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InsufficientStockError';
+  }
+}
 
+export class InvalidOrderItemError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidOrderItemError';
+  }
+}
+
+export async function resolveTrustedOrderItems(
+  rawItems: Pick<CartItem, 'productId' | 'sku' | 'quantity'>[]
+): Promise<CartItem[]> {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new InvalidOrderItemError('At least one product item is required.');
+  }
+
+  const products = await listProducts();
+  const bySku = new Map<string, CartItem>();
+
+  for (const raw of rawItems) {
+    if (!raw || !raw.productId || !raw.sku) {
+      throw new InvalidOrderItemError('Invalid item identifier in order.');
+    }
+    const qty = Math.floor(Number(raw.quantity));
+    if (!Number.isFinite(qty) || qty < 1) {
+      throw new InvalidOrderItemError('Item quantity must be at least 1.');
+    }
+
+    const product = products.find(
+      (p) => p.id === raw.productId && p.published !== false
+    );
+    if (!product) {
+      throw new InvalidOrderItemError(
+        `Product "${raw.productId}" is unavailable.`
+      );
+    }
+
+    const variant = product.variants.find((v) => v.sku === raw.sku);
+    if (!variant) {
+      throw new InvalidOrderItemError(
+        `Selected variant "${raw.sku}" for "${product.name}" was not found.`
+      );
+    }
+
+    const prev = bySku.get(variant.sku);
+    bySku.set(variant.sku, {
+      sku: variant.sku,
+      productId: product.id,
+      name: product.name,
+      image: product.image || product.images[0] || '/images/whey-isolate.jpg',
+      size: variant.size,
+      flavor: variant.flavor,
+      price: variant.price,
+      mrp: variant.mrp,
+      quantity: (prev ? prev.quantity : 0) + qty,
+    });
+  }
+
+  return Array.from(bySku.values());
+}
+
+const inFlightOrderCreations = new Map<
+  string,
+  Promise<{ order: Order; duplicate: boolean }>
+>();
+
+async function findExistingIdempotentOrder(
+  idempotencyKey: string,
+  customerId?: string
+): Promise<Order | null> {
   const firestore = getAdminFirestore();
   if (firestore) {
-    await firestore.collection('orders').doc(order.id).set(order);
-    return order;
+    const snap = await firestore
+      .collection('orders')
+      .where('idempotencyKey', '==', idempotencyKey)
+      .limit(5)
+      .get();
+    if (snap.empty) return null;
+    const matched = snap.docs
+      .map((d) => d.data() as Order)
+      .find((o) => !customerId || o.customerId === customerId);
+    return matched ?? null;
   }
 
   const db = readLocalDb();
-  db.orders.unshift(order);
+  return (
+    db.orders.find(
+      (o) =>
+        o.idempotencyKey === idempotencyKey &&
+        (!customerId || o.customerId === customerId)
+    ) ?? null
+  );
+}
 
-  for (const item of order.items) {
-    const prod = db.products.find((p) => p.id === item.productId);
-    if (!prod) continue;
-    const variant = prod.variants.find((v) => v.sku === item.sku);
-    if (variant) {
-      variant.stock = Math.max(0, variant.stock - item.quantity);
-      variant.inStock = variant.stock > 0;
+export async function createIdempotentOrder(
+  input: Omit<Order, 'id' | 'createdAt' | 'updatedAt' | 'status'>
+): Promise<{ order: Order; duplicate: boolean }> {
+  const cleanKey = input.idempotencyKey?.trim();
+  const lockKey = cleanKey
+    ? `${input.customerId || 'guest'}:${cleanKey}`
+    : '';
+
+  if (lockKey) {
+    const inFlight = inFlightOrderCreations.get(lockKey);
+    if (inFlight) {
+      const result = await inFlight;
+      return { order: result.order, duplicate: true };
     }
-    prod.stock = prod.variants.reduce((sum, v) => sum + v.stock, 0);
-    prod.updatedAt = now;
   }
 
-  writeLocalDb(db);
+  const task = (async (): Promise<{ order: Order; duplicate: boolean }> => {
+    if (cleanKey) {
+      const existing = await findExistingIdempotentOrder(
+        cleanKey,
+        input.customerId
+      );
+      if (existing) {
+        return { order: existing, duplicate: true };
+      }
+    }
+
+    const now = new Date().toISOString();
+    const order: Order = {
+      ...input,
+      ...(cleanKey ? { idempotencyKey: cleanKey } : {}),
+      id: `OFS-${Math.floor(100000 + Math.random() * 900000)}`,
+      createdAt: now,
+      updatedAt: now,
+      status: input.paymentStatus === 'paid' ? 'confirmed' : 'pending',
+    };
+
+    const firestore = getAdminFirestore();
+    if (firestore) {
+      for (const item of order.items) {
+        const prodSnap = await firestore
+          .collection('products')
+          .doc(item.productId)
+          .get();
+        if (!prodSnap.exists) {
+          throw new InsufficientStockError(
+            `Product "${item.name}" is no longer available.`
+          );
+        }
+        const prod = normalizeProductRecord(prodSnap.data() as Product);
+        const variant = prod.variants.find((v) => v.sku === item.sku);
+        if (!variant || !variant.inStock || variant.stock < item.quantity) {
+          const avail = variant?.inStock ? variant.stock : 0;
+          throw new InsufficientStockError(
+            `Only ${avail} unit(s) available for ${item.name} (${item.size} - ${item.flavor}).`
+          );
+        }
+      }
+      await firestore.collection('orders').doc(order.id).set(order);
+      if (order.customerId) {
+        const custRef = firestore.collection('customers').doc(order.customerId);
+        const custSnap = await custRef.get();
+        if (custSnap.exists) {
+          await custRef.set({ cart: [], updatedAt: now }, { merge: true });
+        }
+      }
+      return { order, duplicate: false };
+    }
+
+    const db = readLocalDb();
+    for (const item of order.items) {
+      const rawProd = db.products.find((p) => p.id === item.productId);
+      if (!rawProd || rawProd.published === false) {
+        throw new InsufficientStockError(
+          `Product "${item.name}" is no longer available.`
+        );
+      }
+      const prod = normalizeProductRecord(rawProd);
+      const variant = prod.variants.find((v) => v.sku === item.sku);
+      if (!variant || !variant.inStock || variant.stock < item.quantity) {
+        const avail = variant?.inStock ? variant.stock : 0;
+        throw new InsufficientStockError(
+          `Only ${avail} unit(s) available for ${item.name} (${item.size} - ${item.flavor}).`
+        );
+      }
+    }
+
+    db.orders.unshift(order);
+
+    for (const item of order.items) {
+      const prod = db.products.find((p) => p.id === item.productId);
+      if (!prod) continue;
+      const variant = prod.variants.find((v) => v.sku === item.sku);
+      if (variant) {
+        variant.stock = Math.max(0, variant.stock - item.quantity);
+        variant.inStock = variant.stock > 0;
+      }
+      prod.stock = prod.variants.reduce((sum, v) => sum + v.stock, 0);
+      prod.updatedAt = now;
+    }
+
+    if (order.customerId && db.customers) {
+      const cust = db.customers.find((c) => c.uid === order.customerId);
+      if (cust) {
+        cust.cart = [];
+        cust.updatedAt = now;
+      }
+    }
+
+    writeLocalDb(db);
+    return { order, duplicate: false };
+  })();
+
+  if (lockKey) {
+    inFlightOrderCreations.set(lockKey, task);
+  }
+
+  try {
+    return await task;
+  } finally {
+    if (lockKey) {
+      inFlightOrderCreations.delete(lockKey);
+    }
+  }
+}
+
+export async function createOrder(
+  input: Omit<Order, 'id' | 'createdAt' | 'updatedAt' | 'status'>
+): Promise<Order> {
+  const { order } = await createIdempotentOrder(input);
   return order;
 }
 
@@ -451,6 +696,387 @@ export async function getDashboardMetrics(): Promise<DashboardMetrics> {
   };
 }
 
+function stripDemoPassword(profile: CustomerProfile): CustomerProfile {
+  const { demoPassword: _ignored, ...safe } = profile;
+  return safe;
+}
+
+export async function getOrCreateCustomerProfile(input: {
+  uid: string;
+  email: string;
+  name?: string;
+  phone?: string;
+}): Promise<CustomerProfile> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const firestore = getAdminFirestore();
+
+  if (firestore) {
+    const ref = firestore.collection('customers').doc(input.uid);
+    const snap = await ref.get();
+    if (snap.exists) {
+      return stripDemoPassword(snap.data() as CustomerProfile);
+    }
+    const created: CustomerProfile = {
+      uid: input.uid,
+      name: input.name?.trim() || cleanEmail.split('@')[0],
+      email: cleanEmail,
+      phone: input.phone?.trim() || '',
+      addresses: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await ref.set(created);
+    return stripDemoPassword(created);
+  }
+
+  const db = readLocalDb();
+  const customers = db.customers ?? [];
+  const existing = customers.find(
+    (c) => c.uid === input.uid || c.email.toLowerCase() === cleanEmail
+  );
+  if (existing) return stripDemoPassword(existing);
+
+  const created: CustomerProfile = {
+    uid: input.uid,
+    name: input.name?.trim() || cleanEmail.split('@')[0],
+    email: cleanEmail,
+    phone: input.phone?.trim() || '',
+    addresses: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.customers = [...customers, created];
+  writeLocalDb(db);
+  return stripDemoPassword(created);
+}
+
+export async function updateCustomerProfile(
+  uid: string,
+  patch: Partial<Pick<CustomerProfile, 'name' | 'phone' | 'addresses'>>
+): Promise<CustomerProfile | null> {
+  const now = new Date().toISOString();
+  const firestore = getAdminFirestore();
+
+  if (firestore) {
+    const ref = firestore.collection('customers').doc(uid);
+    const snap = await ref.get();
+    if (!snap.exists) return null;
+    const prev = snap.data() as CustomerProfile;
+    const next: CustomerProfile = {
+      ...prev,
+      ...patch,
+      updatedAt: now,
+    };
+    await ref.set(next);
+    return stripDemoPassword(next);
+  }
+
+  const db = readLocalDb();
+  const customers = db.customers ?? [];
+  const idx = customers.findIndex((c) => c.uid === uid);
+  if (idx < 0) return null;
+  const next: CustomerProfile = {
+    ...customers[idx],
+    ...patch,
+    updatedAt: now,
+  };
+  customers[idx] = next;
+  db.customers = customers;
+  writeLocalDb(db);
+  return stripDemoPassword(next);
+}
+
+export async function authenticateDemoCustomer(
+  email: string,
+  password: string
+): Promise<CustomerProfile | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  const db = readLocalDb();
+  const customers = db.customers ?? [];
+  const found = customers.find((c) => c.email.toLowerCase() === cleanEmail);
+  if (!found || !found.demoPassword || found.demoPassword !== password) {
+    return null;
+  }
+  return stripDemoPassword(found);
+}
+
+export async function registerDemoCustomer(input: {
+  name: string;
+  email: string;
+  phone?: string;
+  password: string;
+}): Promise<{ ok: true; customer: CustomerProfile } | { ok: false; error: string }> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const db = readLocalDb();
+  const customers = db.customers ?? [];
+  if (customers.some((c) => c.email.toLowerCase() === cleanEmail)) {
+    return { ok: false, error: 'An account with this email already exists.' };
+  }
+  const now = new Date().toISOString();
+  const created: CustomerProfile = {
+    uid: `demo-cust-${Date.now().toString(36)}`,
+    name: input.name.trim(),
+    email: cleanEmail,
+    phone: input.phone?.trim() || '',
+    demoPassword: input.password,
+    addresses: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.customers = [...customers, created];
+  writeLocalDb(db);
+  return { ok: true, customer: stripDemoPassword(created) };
+}
+
+export async function resetDemoCustomerPassword(
+  email: string,
+  newPassword: string
+): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  const db = readLocalDb();
+  const customers = db.customers ?? [];
+  const idx = customers.findIndex((c) => c.email.toLowerCase() === cleanEmail);
+  if (idx < 0) return false;
+  customers[idx] = {
+    ...customers[idx],
+    demoPassword: newPassword,
+    updatedAt: new Date().toISOString(),
+  };
+  db.customers = customers;
+  writeLocalDb(db);
+  return true;
+}
+
+export async function listCustomerOrders(
+  uid: string,
+  email: string
+): Promise<Order[]> {
+  const cleanEmail = email.trim().toLowerCase();
+  const all = await listOrders();
+  return all.filter(
+    (o) =>
+      o.customerId === uid ||
+      (o.email && o.email.trim().toLowerCase() === cleanEmail)
+  );
+}
+
+function validateAndClampCartItems(
+  rawItems: CartItem[],
+  products: Product[]
+): { items: CartItem[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const mergedMap = new Map<string, CartItem>();
+
+  for (const item of rawItems) {
+    if (!item || !item.productId || !item.sku) continue;
+    const qtyRequested = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    const prod = products.find((p) => p.id === item.productId && p.published !== false);
+    if (!prod) {
+      warnings.push(`${item.name || 'A product'} is no longer available and was removed.`);
+      continue;
+    }
+    const variant =
+      prod.variants.find((v) => v.sku === item.sku) ||
+      prod.variants.find((v) => v.inStock && v.stock > 0);
+    if (!variant || !variant.inStock || variant.stock <= 0) {
+      warnings.push(`${prod.name} (${item.size || prod.weight}) is currently out of stock and was removed.`);
+      continue;
+    }
+
+    const existing = mergedMap.get(variant.sku);
+    const combinedQty = (existing ? existing.quantity : 0) + qtyRequested;
+    const clampedQty = Math.min(combinedQty, variant.stock);
+    if (combinedQty > variant.stock) {
+      warnings.push(
+        `Adjusted ${prod.name} (${variant.size} - ${variant.flavor}) quantity to ${variant.stock} due to available stock.`
+      );
+    }
+
+    mergedMap.set(variant.sku, {
+      sku: variant.sku,
+      productId: prod.id,
+      name: prod.name,
+      image: prod.image || prod.images[0] || item.image || '',
+      size: variant.size,
+      flavor: variant.flavor,
+      price: variant.price,
+      mrp: variant.mrp,
+      quantity: clampedQty,
+    });
+  }
+
+  return { items: Array.from(mergedMap.values()), warnings };
+}
+
+async function listCatalogProductsForCart(): Promise<Product[]> {
+  const firestore = getAdminFirestore();
+  if (firestore) {
+    const snap = await firestore.collection('products').get();
+    return snap.docs.map((d) => d.data() as Product);
+  }
+  return readLocalDb().products;
+}
+
+export async function validateAndClampCart(
+  rawItems: CartItem[]
+): Promise<{ items: CartItem[]; warnings: string[] }> {
+  const products = await listCatalogProductsForCart();
+  return validateAndClampCartItems(rawItems, products);
+}
+
+export async function getGuestCart(guestId: string): Promise<{ items: CartItem[]; warnings: string[] }> {
+  if (!guestId) return { items: [], warnings: [] };
+  const firestore = getAdminFirestore();
+  const products = await listCatalogProductsForCart();
+
+  if (firestore) {
+    const snap = await firestore.collection('guestCarts').doc(guestId).get();
+    const raw = snap.exists ? ((snap.data() as { items?: CartItem[] }).items ?? []) : [];
+    return validateAndClampCartItems(raw, products);
+  }
+
+  const db = readLocalDb();
+  const raw = db.guestCarts?.[guestId] ?? [];
+  return validateAndClampCartItems(raw, products);
+}
+
+export async function saveGuestCart(
+  guestId: string,
+  rawItems: CartItem[]
+): Promise<{ items: CartItem[]; warnings: string[] }> {
+  const products = await listCatalogProductsForCart();
+  const validated = validateAndClampCartItems(rawItems, products);
+  const firestore = getAdminFirestore();
+
+  if (firestore) {
+    await firestore
+      .collection('guestCarts')
+      .doc(guestId)
+      .set({ items: validated.items, updatedAt: new Date().toISOString() });
+    return validated;
+  }
+
+  const db = readLocalDb();
+  db.guestCarts = db.guestCarts ?? {};
+  if (validated.items.length === 0) {
+    delete db.guestCarts[guestId];
+  } else {
+    db.guestCarts[guestId] = validated.items;
+  }
+  writeLocalDb(db);
+  return validated;
+}
+
+export async function getCustomerCartState(
+  uid: string
+): Promise<{ cart: CartItem[]; wishlist: string[]; warnings: string[] }> {
+  const products = await listCatalogProductsForCart();
+  const firestore = getAdminFirestore();
+
+  if (firestore) {
+    const snap = await firestore.collection('customers').doc(uid).get();
+    const data = snap.exists ? (snap.data() as CustomerProfile) : null;
+    const validated = validateAndClampCartItems(data?.cart ?? [], products);
+    const wishlist = Array.isArray(data?.wishlist)
+      ? data.wishlist.filter((id) => products.some((p) => p.id === id && p.published !== false))
+      : [];
+    return { cart: validated.items, wishlist, warnings: validated.warnings };
+  }
+
+  const db = readLocalDb();
+  const customer = (db.customers ?? []).find((c) => c.uid === uid);
+  const validated = validateAndClampCartItems(customer?.cart ?? [], products);
+  const wishlist = Array.isArray(customer?.wishlist)
+    ? customer.wishlist.filter((id) => products.some((p) => p.id === id && p.published !== false))
+    : [];
+  return { cart: validated.items, wishlist, warnings: validated.warnings };
+}
+
+export async function saveCustomerCartState(
+  uid: string,
+  patch: { cart?: CartItem[]; wishlist?: string[] }
+): Promise<{ cart: CartItem[]; wishlist: string[]; warnings: string[] }> {
+  const now = new Date().toISOString();
+  const products = await listCatalogProductsForCart();
+  const firestore = getAdminFirestore();
+
+  if (firestore) {
+    const ref = firestore.collection('customers').doc(uid);
+    const snap = await ref.get();
+    const prev = snap.exists ? (snap.data() as CustomerProfile) : null;
+    const nextRawCart = patch.cart !== undefined ? patch.cart : (prev?.cart ?? []);
+    const validated = validateAndClampCartItems(nextRawCart, products);
+    const nextWishlist = Array.from(
+      new Set(
+        (patch.wishlist !== undefined ? patch.wishlist : (prev?.wishlist ?? [])).filter((id) =>
+          products.some((p) => p.id === id)
+        )
+      )
+    );
+    await ref.set(
+      { cart: validated.items, wishlist: nextWishlist, updatedAt: now },
+      { merge: true }
+    );
+    return { cart: validated.items, wishlist: nextWishlist, warnings: validated.warnings };
+  }
+
+  const db = readLocalDb();
+  const customers = db.customers ?? [];
+  const idx = customers.findIndex((c) => c.uid === uid);
+  if (idx < 0) {
+    const validated = validateAndClampCartItems(patch.cart ?? [], products);
+    return { cart: validated.items, wishlist: patch.wishlist ?? [], warnings: validated.warnings };
+  }
+  const prev = customers[idx];
+  const nextRawCart = patch.cart !== undefined ? patch.cart : (prev.cart ?? []);
+  const validated = validateAndClampCartItems(nextRawCart, products);
+  const nextWishlist = Array.from(
+    new Set(
+      (patch.wishlist !== undefined ? patch.wishlist : (prev.wishlist ?? [])).filter((id) =>
+        products.some((p) => p.id === id)
+      )
+    )
+  );
+  customers[idx] = {
+    ...prev,
+    cart: validated.items,
+    wishlist: nextWishlist,
+    updatedAt: now,
+  };
+  db.customers = customers;
+  writeLocalDb(db);
+  return { cart: validated.items, wishlist: nextWishlist, warnings: validated.warnings };
+}
+
+export async function mergeGuestCartWithCustomer(
+  guestId: string | undefined,
+  uid: string
+): Promise<{ cart: CartItem[]; wishlist: string[]; warnings: string[] }> {
+  if (!guestId) {
+    return getCustomerCartState(uid);
+  }
+  const guest = await getGuestCart(guestId);
+  const current = await getCustomerCartState(uid);
+  if (guest.items.length === 0) {
+    return {
+      cart: current.cart,
+      wishlist: current.wishlist,
+      warnings: current.warnings,
+    };
+  }
+  // Combine guest cart items with existing customer cart items; validateAndClampCartItems
+  // aggregates quantities per SKU and clamps cleanly to variant.stock.
+  const combined = [...current.cart, ...guest.items];
+  const saved = await saveCustomerCartState(uid, { cart: combined });
+  await saveGuestCart(guestId, []);
+  return {
+    cart: saved.cart,
+    wishlist: saved.wishlist,
+    warnings: Array.from(new Set([...guest.warnings, ...saved.warnings])),
+  };
+}
+
 /**
  * Idempotent seed routine safe to run multiple times without creating duplicate products,
  * batches, orders, or consultations. Preserves custom products added in Admin.
@@ -484,6 +1110,11 @@ export async function seedDemoDatabase(): Promise<{
     }
     for (const c of SEED_CONSULTATIONS) {
       batch.set(firestore.collection('consultations').doc(c.id), c, {
+        merge: true,
+      });
+    }
+    for (const cust of SEED_CUSTOMERS) {
+      batch.set(firestore.collection('customers').doc(cust.uid), cust, {
         merge: true,
       });
     }
@@ -525,9 +1156,13 @@ export async function seedDemoDatabase(): Promise<{
 
   let ordersSeeded = 0;
   for (const seedOrder of SEED_ORDERS) {
-    if (!db.orders.some((o) => o.id === seedOrder.id)) {
+    const idx = db.orders.findIndex((o) => o.id === seedOrder.id);
+    if (idx < 0) {
       db.orders.push(structuredClone(seedOrder));
       ordersSeeded += 1;
+    } else if (!db.orders[idx].customerId && seedOrder.customerId) {
+      db.orders[idx].customerId = seedOrder.customerId;
+      db.orders[idx].email = seedOrder.email;
     }
   }
 
@@ -539,7 +1174,15 @@ export async function seedDemoDatabase(): Promise<{
     }
   }
 
-  db.version = 2;
+  const existingCustomers = db.customers ?? [];
+  for (const cust of SEED_CUSTOMERS) {
+    if (!existingCustomers.some((c) => c.uid === cust.uid)) {
+      existingCustomers.push(structuredClone(cust));
+    }
+  }
+  db.customers = existingCustomers;
+
+  db.version = 3;
   writeLocalDb(db);
 
   return {

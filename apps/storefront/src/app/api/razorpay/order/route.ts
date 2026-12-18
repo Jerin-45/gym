@@ -1,11 +1,34 @@
 import { NextResponse } from 'next/server';
+import { InvalidOrderItemError, resolveTrustedOrderItems } from '@ofs/demo-db';
+import type { CartItem, FulfillmentType } from '@ofs/types';
+import { calculateCartTotals } from '@ofs/utils';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
-    const body = (await req.json()) as { amount?: number; receipt?: string };
-    const amountInPaise = Math.max(100, Math.round((body.amount || 0) * 100));
+    const body = (await req.json()) as {
+      amount?: number;
+      receipt?: string;
+      promoCode?: string;
+      fulfillment?: FulfillmentType;
+      items?: Pick<CartItem, 'productId' | 'sku' | 'quantity'>[];
+    };
+
+    let payableAmount = Number(body.amount) || 0;
+    if (Array.isArray(body.items) && body.items.length > 0) {
+      const trustedItems = await resolveTrustedOrderItems(body.items);
+      const fulfillment: FulfillmentType =
+        body.fulfillment === 'pickup' ? 'pickup' : 'delivery';
+      const totals = calculateCartTotals(
+        trustedItems,
+        body.promoCode,
+        fulfillment
+      );
+      payableAmount = totals.total;
+    }
+
+    const amountInPaise = Math.max(100, Math.round(payableAmount * 100));
     const receipt = body.receipt || `ofs_rcpt_${Date.now()}`;
 
     const keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
@@ -48,6 +71,9 @@ export async function POST(req: Request) {
       },
     });
   } catch (err) {
+    if (err instanceof InvalidOrderItemError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     console.error('[storefront/api/razorpay/order] POST failed:', err);
     return NextResponse.json(
       { error: 'Unable to initialize Razorpay checkout' },

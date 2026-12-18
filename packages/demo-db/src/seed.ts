@@ -1,6 +1,7 @@
 import type {
   BatchRecord,
   ConsultationRequest,
+  CustomerProfile,
   DemoDatabase,
   Order,
   Product,
@@ -31,9 +32,25 @@ export const SEED_PRODUCTS: Product[] = [
     description:
       'Demonstration product entry for Optimum Nutrition Whey Protein. Sample pricing and stock figures are illustrative for client demonstration only.',
     usage: 'Illustrative demo catalog item. Refer to official product packaging for actual serving directions.',
+    ingredients:
+      'Illustrative demo placeholder — refer to official manufacturer ingredient panel on the sealed tub.',
+    allergenInfo:
+      'Illustrative demo notice: Dairy/milk-derived supplement demo item. Check physical allergen declaration before consumption.',
+    manufacturerInfo:
+      'Illustrative Demo Brand Entry · Distributed via Olympia Fitness Solution (OFS), Madurai.',
+    expiryDetails: 'Demo Placeholder — Best Before / Expiry printed on physical jar base.',
+    nutritionFacts: {
+      servingSize: '1 Scoop (Demo Placeholder)',
+      note: 'Illustrative demonstration layout only — verify official manufacturer nutrition facts on product packaging.',
+      rows: [
+        { nutrient: 'Protein (Demo Placeholder)', amount: 'Per Manufacturer Label' },
+        { nutrient: 'Total Fat (Demo Placeholder)', amount: 'Per Manufacturer Label' },
+        { nutrient: 'Carbohydrates (Demo Placeholder)', amount: 'Per Manufacturer Label' },
+      ],
+    },
     batchCode: 'DEMO-ON-001',
     image: '/images/whey-isolate.jpg',
-    images: ['/images/whey-isolate.jpg', '/images/mass-gainer.jpg'],
+    images: ['/images/whey-isolate.jpg', '/images/mass-gainer.jpg', '/images/pre-workout.jpg'],
     featured: true,
     published: true,
     isBestSeller: true,
@@ -61,6 +78,26 @@ export const SEED_PRODUCTS: Product[] = [
         stock: 9,
         inStock: true,
       },
+      {
+        sku: 'DEMO-ON-WP-500G-DRC',
+        size: '500 g',
+        flavor: 'Double Rich Chocolate',
+        price: 1899,
+        mrp: 2299,
+        purchaseCost: 1450,
+        stock: 14,
+        inStock: true,
+      },
+      {
+        sku: 'DEMO-ON-WP-500G-VAN',
+        size: '500 g',
+        flavor: 'Vanilla Ice Cream',
+        price: 1899,
+        mrp: 2299,
+        purchaseCost: 1450,
+        stock: 0,
+        inStock: false,
+      },
     ],
   },
   {
@@ -84,9 +121,16 @@ export const SEED_PRODUCTS: Product[] = [
     description:
       'Demonstration product entry representing MuscleBlaze Biozyme Performance Whey. Sample pricing and stock quantities are illustrative.',
     usage: 'Illustrative demo catalog item. Refer to official product packaging for actual serving directions.',
+    ingredients:
+      'Illustrative demo placeholder — refer to official MuscleBlaze packaging for exact ingredient list.',
+    allergenInfo:
+      'Illustrative demo notice: Contains milk ingredients; verify manufacturer allergen statement on pack.',
+    manufacturerInfo:
+      'Illustrative Demo Brand Entry · Stocked for OFS Madurai Showcase.',
+    expiryDetails: 'Demo Placeholder — Expiry & batch printed on sealed pack.',
     batchCode: 'DEMO-MB-002',
     image: '/images/whey-isolate.jpg',
-    images: ['/images/whey-isolate.jpg'],
+    images: ['/images/whey-isolate.jpg', '/images/bcaa-recovery.jpg'],
     featured: true,
     published: true,
     isBestSeller: true,
@@ -112,6 +156,16 @@ export const SEED_PRODUCTS: Product[] = [
         mrp: 3199,
         purchaseCost: 2040,
         stock: 11,
+        inStock: true,
+      },
+      {
+        sku: 'DEMO-MB-WP-500G-RC',
+        size: '500 g',
+        flavor: 'Rich Chocolate',
+        price: 1399,
+        mrp: 1699,
+        purchaseCost: 1050,
+        stock: 16,
         inStock: true,
       },
     ],
@@ -827,11 +881,12 @@ export const SEED_BATCHES: BatchRecord[] = [
 export const SEED_ORDERS: Order[] = [
   {
     id: 'OFS-DEMO-101',
+    customerId: 'demo-cust-01',
     createdAt: '2026-12-14T10:15:00.000Z',
     updatedAt: '2026-12-15T14:20:00.000Z',
     customerName: 'Demo Customer 01',
     phone: '9000000001',
-    email: 'demo1@example.com',
+    email: 'customer@olympiafitness.in',
     fulfillment: 'pickup',
     paymentMethod: 'upi',
     paymentStatus: 'paid',
@@ -949,13 +1004,38 @@ export const SEED_CONSULTATIONS: ConsultationRequest[] = [
   },
 ];
 
+export const SEED_CUSTOMERS: CustomerProfile[] = [
+  {
+    uid: 'demo-cust-01',
+    name: 'Demo Athlete (Madurai)',
+    email: 'customer@olympiafitness.in',
+    phone: '9000000001',
+    demoPassword: 'OFS-DEMO-1234',
+    addresses: [
+      {
+        id: 'addr-demo-1',
+        label: 'Home (Madurai Demo)',
+        recipientName: 'Demo Athlete',
+        phone: '9000000001',
+        line1: '42 Kamarajar Salai Demo Lane',
+        city: 'Madurai',
+        pincode: '625009',
+        isDefault: true,
+      },
+    ],
+    createdAt: BASE_CREATED,
+    updatedAt: BASE_UPDATED,
+  },
+];
+
 export function createSeedDatabase(): DemoDatabase {
   return {
-    version: 2,
+    version: 3,
     updatedAt: BASE_UPDATED,
     products: structuredClone(SEED_PRODUCTS),
     orders: structuredClone(SEED_ORDERS),
     batches: structuredClone(SEED_BATCHES),
     consultations: structuredClone(SEED_CONSULTATIONS),
+    customers: structuredClone(SEED_CUSTOMERS),
   };
 }

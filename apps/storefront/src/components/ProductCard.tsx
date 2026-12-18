@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { Eye, Heart, ShoppingBag } from 'lucide-react';
 import type { Product, ProductVariant } from '@ofs/types';
 import { formatINR, getCloudinaryImageUrl } from '@ofs/utils';
@@ -22,7 +23,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onQuickView,
 }) => {
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const variant = product.variants[selectedIdx] ?? product.variants[0];
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  const variant = variants[selectedIdx] ??
+    variants[0] ?? {
+      sku: product.sku || product.id,
+      size: product.weight || 'Standard',
+      flavor: product.flavour || 'Original',
+      price: Number(product.price) || 0,
+      mrp: Number(product.mrp ?? product.price) || 0,
+      stock: Number(product.stock) || 0,
+      inStock: (Number(product.stock) || 0) > 0,
+    };
 
   const discountPct =
     variant.mrp > variant.price
@@ -39,11 +50,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     <article className="group h-full flex flex-col bg-white border border-[#E5E5E5] hover:border-[#101010] transition-colors duration-150">
       {/* Consistent Square Studio Image Frame */}
       <div className="relative aspect-square w-full bg-[#F5F5F5] border-b border-[#E5E5E5] overflow-hidden shrink-0">
-        <button
-          type="button"
-          onClick={() => onQuickView(product)}
-          className="w-full h-full block cursor-pointer"
-          aria-label={`Quick view ${product.name}`}
+        <Link
+          href={`/product/${product.slug}`}
+          className="w-full h-full block"
+          aria-label={`View ${product.name}`}
         >
           <img
             src={getCloudinaryImageUrl(product.image)}
@@ -51,7 +61,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             loading="lazy"
             className="w-full h-full object-contain p-3 sm:p-5 transition-transform duration-300 group-hover:scale-105"
           />
-        </button>
+        </Link>
 
         {/* Top-Left Discount & Merchandising Badges */}
         <div className="absolute top-2 left-2 sm:top-3 sm:left-3 flex flex-col gap-1">
@@ -102,13 +112,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
         {/* Product Name (fixed 2-line min-height for row alignment) */}
         <h3 className="font-heading text-base sm:text-xl font-bold uppercase tracking-wide text-[#101010] leading-tight line-clamp-2 min-h-[2.4rem] sm:min-h-[3rem]">
-          <button
-            type="button"
-            onClick={() => onQuickView(product)}
-            className="text-left hover:text-[#D90429] transition-colors cursor-pointer"
+          <Link
+            href={`/product/${product.slug}`}
+            className="text-left hover:text-[#D90429] transition-colors"
           >
             {product.name}
-          </button>
+          </Link>
         </h3>
 
         {/* Weight & Variant Selector */}

@@ -27,7 +27,6 @@ import {
   ShoppingCart,
   Trash2,
 } from 'lucide-react';
-import { signInWithEmailAndPassword } from 'firebase/auth';
 import type {
   BatchRecord,
   CategoryId,
@@ -122,6 +121,10 @@ export const AdminPortal: React.FC<{
   const [pDesc, setPDesc] = useState(
     'Sample demonstration supplement entry for OFS catalog preview.'
   );
+  const [pIngredients, setPIngredients] = useState('');
+  const [pAllergen, setPAllergen] = useState('');
+  const [pManufacturer, setPManufacturer] = useState('');
+  const [pExpiry, setPExpiry] = useState('');
   const [pFeatured, setPFeatured] = useState(true);
   const [pPublished, setPPublished] = useState(true);
   const [pBestSeller, setPBestSeller] = useState(false);
@@ -180,8 +183,9 @@ export const AdminPortal: React.FC<{
 
     try {
       if (firebaseEnabled && password) {
-        const auth = getFirebaseClientAuth();
+        const auth = await getFirebaseClientAuth();
         if (!auth) throw new Error('Firebase Auth unavailable');
+        const { signInWithEmailAndPassword } = await import('firebase/auth');
         const cred = await signInWithEmailAndPassword(auth, adminEmail, password);
         const idToken = await cred.user.getIdToken();
         const res = await fetch('/api/auth/session', {
@@ -271,6 +275,10 @@ export const AdminPortal: React.FC<{
     setPImage('/images/whey-isolate.jpg');
     setPImagesCsv('/images/whey-isolate.jpg');
     setPDesc('Sample demonstration supplement entry for OFS catalog preview.');
+    setPIngredients('');
+    setPAllergen('');
+    setPManufacturer('');
+    setPExpiry('');
     setPFeatured(true);
     setPPublished(true);
     setPBestSeller(false);
@@ -299,6 +307,10 @@ export const AdminPortal: React.FC<{
     setPImage(product.image);
     setPImagesCsv((product.images || [product.image]).join(', '));
     setPDesc(product.description);
+    setPIngredients(product.ingredients || '');
+    setPAllergen(product.allergenInfo || '');
+    setPManufacturer(product.manufacturerInfo || '');
+    setPExpiry(product.expiryDetails || '');
     setPFeatured(Boolean(product.featured));
     setPPublished(product.published !== false);
     setPBestSeller(Boolean(product.isBestSeller));
@@ -387,6 +399,11 @@ export const AdminPortal: React.FC<{
       usage:
         editingProduct?.usage ||
         'Illustrative demo catalog item. Refer to official manufacturer packaging for usage directions.',
+      ingredients: pIngredients.trim() || undefined,
+      allergenInfo: pAllergen.trim() || undefined,
+      manufacturerInfo: pManufacturer.trim() || undefined,
+      expiryDetails: pExpiry.trim() || undefined,
+      nutritionFacts: editingProduct?.nutritionFacts,
       batchCode: pBatch.trim() || 'DEMO-BATCH',
       image: primaryImg,
       images: imagesList.length > 0 ? imagesList : [primaryImg],
@@ -1317,6 +1334,41 @@ export const AdminPortal: React.FC<{
               onChange={(e) => setPDesc(e.target.value)}
             />
           </FormField>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <FormField label="Ingredients (Optional)" htmlFor="np-ing">
+              <Input
+                id="np-ing"
+                value={pIngredients}
+                onChange={(e) => setPIngredients(e.target.value)}
+                placeholder="Optional packaging ingredients note"
+              />
+            </FormField>
+            <FormField label="Allergen Info (Optional)" htmlFor="np-alg">
+              <Input
+                id="np-alg"
+                value={pAllergen}
+                onChange={(e) => setPAllergen(e.target.value)}
+                placeholder="Optional allergen note"
+              />
+            </FormField>
+            <FormField label="Manufacturer Info (Optional)" htmlFor="np-mfg">
+              <Input
+                id="np-mfg"
+                value={pManufacturer}
+                onChange={(e) => setPManufacturer(e.target.value)}
+                placeholder="Optional manufacturer details"
+              />
+            </FormField>
+            <FormField label="Expiry Details (Optional)" htmlFor="np-exp">
+              <Input
+                id="np-exp"
+                value={pExpiry}
+                onChange={(e) => setPExpiry(e.target.value)}
+                placeholder="Optional expiry / shelf-life note"
+              />
+            </FormField>
+          </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 bg-[#F5F5F5] border border-[#E5E5E5] text-xs font-semibold">
             <label className="inline-flex items-center gap-2 cursor-pointer">
